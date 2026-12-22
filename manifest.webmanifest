@@ -1,0 +1,11 @@
+{
+  "name": "Cassey · Kehelmala",
+  "short_name": "Cassey",
+  "description": "Kehelmala Productions casting",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#FAFAF7",
+  "theme_color": "#FFFFFF",
+  "icons": [{"src": "img/icon.png", "sizes": "96x96", "type": "image/png"}]
+}
