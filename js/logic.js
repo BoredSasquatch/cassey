@@ -53,6 +53,7 @@ C.canSetStanding=function(perms,from,to){
   if(gated(from)||gated(to))return !!(perms&&perms.has&&perms.has("decide_dnc"));
   return true;
 };
+C.DEFAULT_STANDINGS=["active","develop","needs_review"];
 /* Actor search and filters. Age uses the playing age range when set, else the real age; unknown ages are left out unless includeUnknownAge.
    Several languages/skills must all match. standing defaults to everything except dnc. Sorted by name.
    Grades: rows {actor_id, acting, presence, naturalness, range}; castings: rows {actor_id}. */
@@ -62,7 +63,7 @@ C.filterActors=function(actors,f,ctx){
   const grades=ctx.grades?[...ctx.grades.values()]:[], castings=ctx.castings?[...ctx.castings.values()]:[];
   const num=v=>v===undefined||v===null||v===""||isNaN(+v)?null:+v;
   const ageMin=num(f.ageMin),ageMax=num(f.ageMax),hMin=num(f.heightMin),hMax=num(f.heightMax),gMin=num(f.gradeMin);
-  const standing=f.standing&&f.standing.length?f.standing:["active","develop","needs_review"];
+  const standing=f.standing&&f.standing.length?f.standing:C.DEFAULT_STANDINGS;
   const has=(list,wanted)=>{const set=new Set((list||[]).map(C.norm));return (wanted||[]).every(w=>set.has(C.norm(w)));};
   const gradeAvg={}, worked={};
   if(gMin!==null){
@@ -99,6 +100,14 @@ C.filterActors=function(actors,f,ctx){
     if(f.noHeadshot&&a.headshot_path)return false;
     return true;
   }).sort((x,y)=>String(x.full_name||"").localeCompare(String(y.full_name||""),undefined,{sensitivity:"base"}));
+};
+/* People whose name matches the search but whose standing is switched off in the filters (Do not cast by default).
+   Only the name counts here: other filters are ignored, so a name search never hides that someone is already in Cassey. */
+C.hiddenByStanding=function(actors,f){
+  f=f||{};
+  if(C.norm(f.q).length<2)return [];
+  const on=f.standing&&f.standing.length?f.standing:C.DEFAULT_STANDINGS;
+  return (actors||[]).filter(a=>!on.includes(a.standing)&&C.matches((a.full_name||"")+" "+(a.screen_name||""),f.q));
 };
 /* Grade averages. Grade rows use the grades table columns: acting, presence, naturalness, range (1 to 5 each).
    Each value is rounded to 1 decimal, or null with no scores. overall is the mean of every score given. */

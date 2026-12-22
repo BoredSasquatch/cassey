@@ -28,7 +28,7 @@ const PROT_FIELDS=[["nic","NIC","p_nic"],["bank_account","Account number","p_acc
 
 /* ---------- small helpers ---------- */
 const blankFilters=()=>({q:"",ageMin:"",ageMax:"",includeUnknownAge:false,plays:"",heightMin:"",heightMax:"",languages:"",skills:"",
-  standing:["active","develop","needs_review"],gradeMin:"",workedBefore:"",area:"",noHeadshot:false});
+  standing:C.DEFAULT_STANDINGS.slice(),gradeMin:"",workedBefore:"",area:"",noHeadshot:false});
 const list=v=>String(v==null?"":v).split(/[,;\n]+/).map(x=>x.trim()).filter(Boolean);
 const lines=v=>String(v==null?"":v).split(/\n+/).map(x=>x.trim()).filter(Boolean);
 const txt=v=>{const t=String(v==null?"":v).trim();return t||null;};
@@ -479,12 +479,17 @@ const App={
     const more=found.length>shown.length?'<button type="button" class="more" data-act="show-more">Show '+Math.min(PAGE,found.length-shown.length)+' more</button>':"";
     const banner=CStore.canBackup()&&C.backupDue(S.settings&&S.settings.last_backup_at)?
       '<div class="banner" role="status"><strong>Time to back up Cassey.</strong> '+(S.settings&&S.settings.last_backup_at?"The last backup is more than a week old.":"There is no backup yet.")+' <a href="#backup">Back up now</a></div>':"";
+    /* a name search says when a standing that is switched off hides someone, so nobody is added twice */
+    const hid=C.hiddenByStanding([...S.actors.values()],f), kinds=STANDINGS.filter(s=>hid.some(a=>a.standing===s));
+    const hidden=hid.length?'<p class="hidden-match" role="status"><strong>'+esc(plural(hid.length,"hidden match","hidden matches"))+':</strong> '+
+      kinds.map(s=>esc(C.standingLabel(s))+(kinds.length>1?" ("+hid.filter(a=>a.standing===s).length+")":"")).join(", ")+
+      ' <button type="button" class="linkish" data-act="show-hidden">Show</button></p>':"";
     return '<div class="list-layout">'+panel+'<section class="results">'+banner+
       '<div class="list-head"><h1 class="page-title">Actors</h1><span class="count" aria-live="polite">'+esc(plural(found.length,"actor","actors"))+'</span><button type="button" class="primary" data-act="actor-new">＋ New actor</button></div>'+
       '<div class="bigsearch"><input name="q" form="filters" type="search" value="'+esc(f.q)+'" placeholder="Search by name or screen name" aria-label="Search actors by name" autocomplete="off"></div>'+
       '<div class="chips" aria-label="Standing">'+STANDINGS.map(s=>chip("standing",s,esc(C.standingLabel(s)),f.standing.includes(s))).join("")+
       '<span class="chip-gap"></span>'+chip("noHeadshot","","No headshot yet",f.noHeadshot)+'</div>'+
-      (shown.length?'<ol class="actor-list">'+rows+'</ol>'+more:'<p class="empty">No actors match. Try fewer filters.</p>')+
+      hidden+(shown.length?'<ol class="actor-list">'+rows+'</ol>'+more:hidden?"":'<p class="empty">No actors match. Try fewer filters.</p>')+
       '</section></div>';
   },
   readFilters(){
@@ -494,7 +499,7 @@ const App={
     const standing=[...App.root.querySelectorAll('input[name="standing"]')].filter(x=>x.checked).map(x=>x.value);
     return {q:val("q"),ageMin:val("ageMin"),ageMax:val("ageMax"),includeUnknownAge:box("includeUnknownAge"),plays:val("plays"),
       heightMin:val("heightMin"),heightMax:val("heightMax"),languages:val("languages"),skills:val("skills"),
-      standing:standing.length?standing:["active","develop","needs_review"],gradeMin:val("gradeMin"),workedBefore:val("workedBefore"),
+      standing:standing.length?standing:C.DEFAULT_STANDINGS.slice(),gradeMin:val("gradeMin"),workedBefore:val("workedBefore"),
       area:val("area"),noHeadshot:box("noHeadshot")};
   },
 
@@ -730,7 +735,14 @@ const App={
       if(f.dataset.form==="filters")App.run("filter-apply",f);
       else if(f.dataset.form==="search"){App.filters=blankFilters();App.filters.q=String(f.elements.search.value||"").trim();App.shown=PAGE;App.go("#actors");}
     });
+    /* the filters form has no submit button, so browsers don't submit it on Return: do it here.
+       isComposing: Return that only finishes a word typed with a Sinhala or Tamil keyboard is left alone. */
+    const applyFrom=el=>{const q=el.name==="q";App.run("filter-apply",el).then(()=>{
+      const t=q&&App.root.querySelector('[name="q"]');if(t&&t.focus){t.focus();if(t.setSelectionRange)t.setSelectionRange(t.value.length,t.value.length);}});};
+    root.addEventListener("search",e=>{if(e.target.name==="q"&&!e.target.value&&App.filters.q)applyFrom(e.target);},true);   // the box's own clear button
     root.addEventListener("keydown",e=>{
+      const t=e.target;
+      if(e.key==="Enter"&&!e.isComposing&&t.tagName==="INPUT"&&t.type!=="checkbox"&&t.form&&t.form.id==="filters"){e.preventDefault();applyFrom(t);return;}
       if(e.key==="Escape"&&(App.ui.menu||App.ui.docMenu)){App.ui.menu=null;App.ui.docMenu=null;App.render();}
     });
   },
@@ -756,6 +768,11 @@ const App={
       case "filter-apply":App.filters=App.readFilters();App.shown=PAGE;return App.render();
       case "filter-clear":App.filters=blankFilters();App.shown=PAGE;return App.render();
       case "show-more":App.shown+=PAGE;return App.render();
+      case "show-hidden":{
+        const f=App.filters, off=C.hiddenByStanding([...S.actors.values()],f).map(a=>a.standing);
+        App.filters=Object.assign(blankFilters(),{q:f.q,standing:STANDINGS.filter(s=>f.standing.includes(s)||off.includes(s))});
+        App.shown=PAGE;return App.render();
+      }
       case "actor-new":return App.go("#actor-new");
       case "actor-edit":return App.go("#actor-"+actorId()+"/edit");
       case "actor-save":{

@@ -240,7 +240,7 @@ Go to **Backup** and click **Back up now** at least once a week. The admin sees 
 
 ## Updating the app later
 
-Upload changed files to the repository the same way (they replace the old ones). Also change `VERSION` in `sw.js` (for example `cassey-v13` to `cassey-v14`) so browsers pick up the update.
+Upload changed files to the repository the same way (they replace the old ones). Also change `VERSION` in `sw.js` (for example `cassey-v14` to `cassey-v15`) so browsers pick up the update.
 
 ## If something goes wrong
 

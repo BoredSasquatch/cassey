@@ -1,6 +1,6 @@
 /* Caches the app shell only. Cassey works online only: data and sign-in always go to the network.
    Bump VERSION at every checkpoint so browsers pick up the new files. */
-const VERSION="cassey-v13";
+const VERSION="cassey-v14";
 const SHELL=["./","index.html","config.js","css/app.css","js/store.js","js/logic.js","js/demo.js","js/importer.js","js/backup.js","js/app.js","manifest.webmanifest","img/icon.png","img/logo-colour.png",
   "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/dist/umd/supabase.js"];
 self.addEventListener("install",e=>{e.waitUntil(caches.open(VERSION).then(c=>Promise.all(SHELL.map(u=>c.add(new Request(u,{cache:"reload"})).catch(()=>{})))).then(()=>self.skipWaiting()));});
