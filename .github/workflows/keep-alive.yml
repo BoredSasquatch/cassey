@@ -1,0 +1,21 @@
+# Keeps the free Supabase project from pausing: one harmless call a day (public.ping(), from 006).
+# URL and KEY are repository variables (Settings > Secrets and variables > Actions > Variables)
+# holding the project URL and the publishable key only. Never the secret key.
+name: Keep Cassey awake
+
+on:
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Call ping (returns 1, reads no data)
+        env:
+          URL: ${{ vars.URL }}
+          KEY: ${{ vars.KEY }}
+        run: curl -fsS -X POST "$URL/rest/v1/rpc/ping" -H "apikey: $KEY" -H "Content-Type: application/json" -d '{}'
