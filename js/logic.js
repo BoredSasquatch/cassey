@@ -22,6 +22,10 @@ C.isMinor=function(actor,today){
   const a=C.age(actor&&actor.dob,today);
   return a!==null&&a<18;
 };
+/* Possibly under 18: came from the workbook's minors tab and has no date of birth yet. Entering one settles it either way. */
+C.maybeMinor=function(actor){
+  return !!actor&&!actor.dob&&(/^MIN-/.test(actor.import_ref||"")||/minor actors sheet/i.test(actor.source||""));
+};
 /* Sri Lankan numbers become +94XXXXXXXXX. Anything else is kept as typed, spaces (and dashes, dots, brackets) removed. */
 C.normPhone=function(s){
   const raw=String(s==null?"":s).replace(/[\s\-.()]/g,"");
@@ -98,6 +102,7 @@ C.filterActors=function(actors,f,ctx){
     if(f.workedBefore==="no"&&worked[a.id])return false;
     if(f.area&&!C.matches(a.area,f.area))return false;
     if(f.noHeadshot&&a.headshot_path)return false;
+    if(f.minors&&!C.isMinor(a,ctx.today)&&!C.maybeMinor(a))return false;
     return true;
   }).sort((x,y)=>String(x.full_name||"").localeCompare(String(y.full_name||""),undefined,{sensitivity:"base"}));
 };

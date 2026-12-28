@@ -28,7 +28,7 @@ const PROT_FIELDS=[["nic","NIC","p_nic"],["bank_account","Account number","p_acc
 
 /* ---------- small helpers ---------- */
 const blankFilters=()=>({q:"",ageMin:"",ageMax:"",includeUnknownAge:false,plays:"",heightMin:"",heightMax:"",languages:"",skills:"",
-  standing:C.DEFAULT_STANDINGS.slice(),gradeMin:"",workedBefore:"",area:"",noHeadshot:false});
+  standing:C.DEFAULT_STANDINGS.slice(),gradeMin:"",workedBefore:"",area:"",noHeadshot:false,minors:false});
 const list=v=>String(v==null?"":v).split(/[,;\n]+/).map(x=>x.trim()).filter(Boolean);
 const lines=v=>String(v==null?"":v).split(/\n+/).map(x=>x.trim()).filter(Boolean);
 const txt=v=>{const t=String(v==null?"":v).trim();return t||null;};
@@ -65,6 +65,7 @@ const playRange=a=>{
   return lo!=null?lo+"+":"up to "+hi;
 };
 const ageText=a=>{const n=C.age(a.dob);return n===null?"Age unknown":String(n);};
+const minorBadge=(a,short)=>C.isMinor(a)?'<span class="badge minor">Under 18</span>':C.maybeMinor(a)?'<span class="badge minor">Under 18?'+(short?"":" Check age")+'</span>':"";
 const pill=(standing)=>'<span class="pill st-'+esc(standing)+'">'+esc(C.standingLabel(standing))+'</span>';
 const gated=s=>s==="dnc"||s==="needs_review";
 const plural=(n,one,many)=>n+" "+(n===1?one:many);
@@ -468,11 +469,11 @@ const App={
       '<div class="factions"><button type="button" class="primary" data-act="filter-apply">Apply</button><button type="button" data-act="filter-clear">Clear</button></div>'+
       '</form></details></aside>';
     const rows=shown.map((a,i)=>{
-      const minor=C.isMinor(a);
+      const mb=minorBadge(a,true);
       const sub=[a.screen_name?"“"+a.screen_name+"”":"",a.area||""].filter(Boolean).map(esc).join(" · ");
       return '<li><a class="arow" href="#actor-'+esc(a.id)+'">'+picture(a,"thumb t"+(i%3))+
         '<span class="who"><strong class="name">'+esc(a.full_name)+'</strong>'+(sub?'<span class="sub">'+sub+'</span>':"")+'</span>'+
-        '<span class="age">'+esc(ageText(a))+(minor?' <span class="badge minor">Under 18</span>':"")+'</span>'+
+        '<span class="age">'+esc(ageText(a))+(mb?" "+mb:"")+'</span>'+
         '<span class="plays">'+esc([playsText(a),playRange(a)].filter(Boolean).join(" · "))+'</span>'+
         '<span class="st">'+pill(a.standing)+'</span></a></li>';
     }).join("");
@@ -488,7 +489,7 @@ const App={
       '<div class="list-head"><h1 class="page-title">Actors</h1><span class="count" aria-live="polite">'+esc(plural(found.length,"actor","actors"))+'</span><button type="button" class="primary" data-act="actor-new">＋ New actor</button></div>'+
       '<div class="bigsearch"><input name="q" form="filters" type="search" value="'+esc(f.q)+'" placeholder="Search by name or screen name" aria-label="Search actors by name" autocomplete="off"></div>'+
       '<div class="chips" aria-label="Standing">'+STANDINGS.map(s=>chip("standing",s,esc(C.standingLabel(s)),f.standing.includes(s))).join("")+
-      '<span class="chip-gap"></span>'+chip("noHeadshot","","No headshot yet",f.noHeadshot)+'</div>'+
+      '<span class="chip-gap"></span>'+chip("noHeadshot","","No headshot yet",f.noHeadshot)+chip("minors","","Under 18",f.minors)+'</div>'+
       hidden+(shown.length?'<ol class="actor-list">'+rows+'</ol>'+more:hidden?"":'<p class="empty">No actors match. Try fewer filters.</p>')+
       '</section></div>';
   },
@@ -500,18 +501,18 @@ const App={
     return {q:val("q"),ageMin:val("ageMin"),ageMax:val("ageMax"),includeUnknownAge:box("includeUnknownAge"),plays:val("plays"),
       heightMin:val("heightMin"),heightMax:val("heightMax"),languages:val("languages"),skills:val("skills"),
       standing:standing.length?standing:C.DEFAULT_STANDINGS.slice(),gradeMin:val("gradeMin"),workedBefore:val("workedBefore"),
-      area:val("area"),noHeadshot:box("noHeadshot")};
+      area:val("area"),noHeadshot:box("noHeadshot"),minors:box("minors")};
   },
 
   /* ---------- profile ---------- */
   profileScreen(a){
-    const ui=App.ui, minor=C.isMinor(a);
+    const ui=App.ui, minor=C.isMinor(a), maybe=C.maybeMinor(a);
     const castings=[...S.castings.values()].filter(c=>c.actor_id===a.id).sort((x,y)=>String(y.created_at||"").localeCompare(String(x.created_at||"")));
     const guardians=[...S.guardians.values()].filter(g=>g.actor_id===a.id);
     const caption=a.screen_name||String(a.full_name||"").trim().split(/\s+/)[0]||"";
 
     /* left column */
-    const badges=[pill(a.standing),minor?'<span class="badge minor">Under 18</span>':"",
+    const badges=[pill(a.standing),minorBadge(a),
       (playsText(a)||playRange(a))?'<span class="badge">'+esc([playsText(a),playRange(a)].filter(Boolean).join(" · "))+'</span>':""].join("");
     let flag="";
     if(gated(a.standing)){
@@ -585,9 +586,10 @@ const App={
 
     /* guardians */
     let gb="";
-    if(minor||guardians.length||ui.guardianForm){
+    if(minor||maybe||guardians.length||ui.guardianForm){
       gb='<section class="block guardians" data-panel="guardian"><h2>Guardian</h2>'+
         (minor&&!guardians.length?'<p class="warn">This actor is under 18. Add a guardian before sending anything.</p>':"")+
+        (maybe?'<p class="warn">This actor may be under 18. Check their age and add the date of birth. Until then, contact only a parent or guardian.</p>':"")+
         '<div class="gcards">'+guardians.map(g=>'<div class="gcard"><strong>'+(g.name?esc(g.name):'<span class="muted">Name not given</span>')+'</strong>'+
           (g.relationship?'<span class="muted">'+esc(g.relationship)+'</span>':"")+(g.phone?'<span>'+esc(fmtPhone(g.phone))+'</span>':"")+(g.email?'<span>'+esc(g.email)+'</span>':"")+'</div>').join("")+'</div>'+
         (ui.guardianForm?'<div class="subform"><div class="frow"><label>Name<input name="g_name"></label><label>Relationship<input name="g_relationship" placeholder="Mother, uncle…"></label></div>'+
