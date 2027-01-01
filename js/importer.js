@@ -7,6 +7,7 @@ const BANK_NOTE="Bank details imported as text; please split into fields";
 const FILE_KEYS=["actors","notes","guardians","identity","protected","history","locations","team","review"];
 const STANDINGS=["active","develop","needs_review"];   // never dnc
 const PLAYS=["male","female","any","other"];
+const NOT_READ="Couldn't read the latest actors and guardians, so nothing was imported. Check your connection, then run it again.";
 const isRef=v=>/^[A-Za-z0-9]+-\d+$/.test(v);
 
 /* CSV text -> objects keyed by the header row. Handles quotes, "" and newlines inside quotes. */
@@ -86,6 +87,7 @@ function plan(files,S){
     const ex=have.get(t(r.import_ref));
     if(!ex){create++;return;}
     const f=actorFields(r);
+    if(ex.dob)delete f.dob;   // never changed: see applyInner
     const changed=Object.keys(f).some(k=>k==="phones"?!f.phones.every(p=>(ex.phones||[]).includes(p)):!same(f[k],ex[k]));
     if(changed)update++;else skip++;
   });
@@ -123,11 +125,15 @@ async function apply(p,onProgress){
 }
 
 async function applyInner(p,onProgress,needs,sync){
-  const S=CStore.S,d=p.data,failed=[];
+  const S=CStore.S,d=p.data,failed=[],dobs=[];
+  /* Cassey may have been open for hours. What a colleague has put right since then must be seen, or it would be written over. */
+  let fresh=false;
+  try{fresh=await CStore.refreshCasting({lists:true,quiet:true});}catch(e){console.warn("Refresh failed before the import.");}
+  if(!fresh)throw Object.assign(new Error(NOT_READ),{shown:true});
   const total=d.actors.length+d.guardians.length+d.notes.length+d.identity.length+d.protected.length+d.history.length+d.locations.length+d.team.length+1;   // +1: the audit entry
   const created=new Set();   // refs of actors this run inserted
   let done=0,ok=0;
-  const c={actors_created:0,actors_updated:0,actors_skipped:0,guardians:0,notes:0,identity:0,protected:0,productions:0,castings:0,locations:0,team:0,failed:0};
+  const c={actors_created:0,actors_updated:0,actors_skipped:0,guardians:0,guardians_held:0,guardians_differ:0,dobs_differ:0,notes:0,identity:0,protected:0,productions:0,castings:0,locations:0,team:0,failed:0};
   const tick=stage=>{done++;if(onProgress)try{onProgress({done,total,stage});}catch(e){/* a screen error must not stop the import */}};
   const fail=(ref,step,e)=>{failed.push({import_ref:ref,why:why(step,e)});c.failed++;};
   const stepDone=ref=>{const n=(needs.get(ref)||0)-1;if(n<=0)needs.delete(ref);else needs.set(ref,n);sync();};
@@ -171,6 +177,9 @@ async function applyInner(p,onProgress,needs,sync){
         if(n){needs.set(ref,n);sync();}
         return;
       }
+      /* The date of birth decides whether a message goes to a guardian. One that is there may have been put right, so it is never
+         changed: where the file says something else, that is listed for a person to check. */
+      if(ex.dob&&f.dob){if(f.dob!==ex.dob){c.dobs_differ++;dobs.push(ref);}delete f.dob;}
       const patch={};   // standing is never touched on a re-import: the team's decisions stand
       Object.keys(f).forEach(k=>{
         if(k==="phones"){const m=[...(ex.phones||[])];f.phones.forEach(x=>{if(!m.includes(x))m.push(x);});if(!same(m,ex.phones))patch.phones=m;}
@@ -182,14 +191,44 @@ async function applyInner(p,onProgress,needs,sync){
 
   // children: skip a row that is already there
   const key=(...a)=>a.map(low).join("|");
-  const gset=new Set();S.guardians.forEach(g=>gset.add(key(g.actor_id,g.name,g.relationship,g.phone)));
+  /* A guardian may have been put right on the profile since the last import. So each row in the file is matched with one guardian
+     on file who isn't matched yet: first one that is the same, then one with the same phone number, then one with the same
+     name. One each, so two people on one phone stay two. What is on file is never changed: where the file says something else,
+     that is counted.
+     Guardians are only added to an actor who had none before this import. For any other actor, a row with no match may be someone
+     whose name and number were both put right: adding it would bring the old number back, and a message about a child could go
+     to it. So it is listed for a person to check, whether or not it has a name. */
+  const onFile=new Map();S.guardians.forEach(g=>onFile.set(g.actor_id,(onFile.get(g.actor_id)||[]).concat(g)));
+  const gkey=g=>key(g.name,g.relationship,g.phone), inFile=new Map(), refOf=new Map();
+  d.guardians.forEach(r=>{
+    const actor_id=ids.get(t(r.import_ref)), row={actor_id,name:t(r.name)||null,relationship:t(r.relationship)||null,phone:C.normPhone(r.phone)||null};
+    refOf.set(actor_id,t(r.import_ref));
+    const had=inFile.get(actor_id)||new Map();inFile.set(actor_id,had);
+    if(!had.has(gkey(row)))had.set(gkey(row),row);
+  });
+  const known=new Set(), held=new Set(), differ=[];
+  const other=(row,g)=>(row.name&&low(row.name)!==low(g.name))||(row.relationship&&low(row.relationship)!==low(g.relationship))||(row.phone&&row.phone!==C.normPhone(g.phone));
+  inFile.forEach((had,actor_id)=>{
+    let free=onFile.get(actor_id)||[];
+    [gkey,g=>low(g.phone),g=>low(g.name)].forEach(by=>had.forEach(row=>{
+      const g=!known.has(row)&&by(row)&&free.find(x=>by(x)===by(row));
+      if(!g)return;
+      known.add(row);free=free.filter(x=>x!==g);
+      if(other(row,g)){c.guardians_differ++;const ref=refOf.get(actor_id);if(!differ.includes(ref))differ.push(ref);}
+    }));
+    if(onFile.has(actor_id))had.forEach(row=>{if(!known.has(row))held.add(row);});
+  });
   for(const r of d.guardians){
     await run(t(r.import_ref),"guardian",async()=>{
       const actor_id=needActor(r.import_ref);
-      const row={actor_id,name:t(r.name)||null,relationship:t(r.relationship)||null,phone:C.normPhone(r.phone)||null};
-      const k=key(actor_id,row.name,row.relationship,row.phone);
-      if(gset.has(k))return;
-      await CStore.save("guardians",row);gset.add(k);c.guardians++;
+      const row=inFile.get(actor_id).get(gkey({name:r.name,relationship:r.relationship,phone:C.normPhone(r.phone)}));
+      if(known.has(row))return;
+      if(held.has(row)){
+        known.add(row);c.guardians_held++;
+        failed.push({import_ref:t(r.import_ref),why:"guardian: not added, because this actor already has a guardian. Check the profile, and add them there if they are someone new",check:true});
+        return;
+      }
+      await CStore.save("guardians",Object.assign({},row));known.add(row);c.guardians++;
     });
   }
   const nset=new Set();S.notes.forEach(n=>nset.add(key(n.actor_id,n.label,n.body)));
@@ -223,7 +262,7 @@ async function applyInner(p,onProgress,needs,sync){
     });
   }
 
-  // history: past productions (no type) and a wrapped casting each
+  // history: wrapped productions (no type) and a wrapped casting each
   const prodByTitle=new Map();S.productions.forEach(x=>prodByTitle.set(low(x.title),x));
   const cset=new Set();S.castings.forEach(x=>cset.add(key(x.actor_id,x.production_id)));
   for(const r of d.history){
@@ -231,7 +270,7 @@ async function applyInner(p,onProgress,needs,sync){
       const actor_id=needActor(r.import_ref),title=t(r.production_title);
       if(!title)return;
       let pr=prodByTitle.get(low(title));
-      if(!pr){pr=await CStore.save("productions",{title,type:null,status:"past"});prodByTitle.set(low(title),pr);c.productions++;}
+      if(!pr){pr=await CStore.save("productions",{title,type:null,status:"wrapped"});prodByTitle.set(low(title),pr);c.productions++;}
       const k=key(actor_id,pr.id);
       if(cset.has(k))return;
       await CStore.save("castings",{actor_id,production_id:pr.id,stage:"wrapped"});cset.add(k);c.castings++;
@@ -241,7 +280,7 @@ async function applyInner(p,onProgress,needs,sync){
   try{await CStore.rpc("audit",{action:"import.run",target_table:"import",target_id:"import",detail:Object.assign({},c)});}
   catch(e){fail("(audit)","audit entry",e);}
   tick("audit");
-  return {done:ok,failed,counts:c};
+  return {done:ok,failed,differ,dobs,counts:c};
 }
 
 window.CImport={parse,plan,apply,FILE_KEYS,BANK_NOTE};

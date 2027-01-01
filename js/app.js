@@ -2,22 +2,23 @@
 (function(){
 "use strict";
 const S=CStore.S, esc=C.esc;
-const NAV=[["actors","Actors"],["productions","Productions"],["people","Team"],["templates","Templates"],["backup","Backup"]];
+const NAV=[["todo","To do"],["actors","Actors"],["productions","Productions"],["people","Team"],["templates","Templates"],["backup","Backup"]];
 const MORE=[["audit","Audit log"],["import","Import"],["settings","Settings"]];
-const NEXT_PART=["productions","templates"];
 const LANGS=["Sinhala","Tamil","English"];
 const PLAYS=["male","female","any","other"];
 const STANDINGS=["active","develop","needs_review","dnc"];
 const GUIDE="Write as if the actor could read this.";
 const NOTE_LABELS=["","Feedback","Audition","Logistics"];
-const MSG_GROUPS=[["Casting",["Availability check","Self-tape guide","Tape follow-up","Regret (not selected)"]],
-  ["Shoot",["Final shoot details","24-hour reminder","Morning check-in","Thank you"]],
-  ["Forms and documents",["Profile form link","Document to sign"]]];
 const DOC_KINDS=["Offer letter","Consent form","Call sheet","Voucher"];
 const PAGE=60;
 const BK_LABELS=[["actors","Actors"],["actor_guardians","Guardians"],["actor_identity","Gender identity rows"],["actor_protected","Bank and ID rows"],
   ["actor_dnc","Do not cast and review reasons"],["actor_notes","Notes"],["productions","Productions"],["grades","Audition grades"],["castings","Castings"],
+  ["production_days","Rehearsal and shoot days"],["production_roles","Roles"],["role_days","Days each role is needed"],["casting_days","Availability answers"],
+  ["casting_checks","Coordinator checks ticked"],["casting_events","Moves on the board"],["casting_snoozes","To-do reminders put off"],["messages","Messages sent"],
+  ["templates","Message templates"],["costume_photos","Costume photos"],
   ["locations","Locations"],["team_contacts","Team contacts"],["audit_log","Audit log entries"],["settings","Settings"]];
+const IN_COSTUMES="costumes/";   // where a backup file keeps costume photos; a headshot's path starts with the actor's id
+const photoCount=(heads,costumes)=>plural(heads,"headshot file","headshot files")+(costumes?" and "+plural(costumes,"costume photo","costume photos"):"");
 const BK_MIN=12, WRONG_PASS="That passphrase doesn't open this backup.", NOT_EMPTY="Restore only works on an empty Cassey.";
 const PERM_LABELS={see_fees:"See fees and payments",edit_fees:"Edit fees",send_money_docs:"Send money documents",see_bank_id:"See bank and ID",
   edit_bank_id:"Edit bank and ID",approve_vouchers:"Approve vouchers",mark_paid:"Mark vouchers paid",see_gender_identity:"See gender identity",
@@ -25,6 +26,12 @@ const PERM_LABELS={see_fees:"See fees and payments",edit_fees:"Edit fees",send_m
   delete:"Delete and erase",manage_people:"Manage people",backup:"Back up and restore (includes every bank, ID and private detail)"};
 const sameName=(x,y)=>{const n=v=>String(v==null?"":v).normalize("NFC").trim().replace(/\s+/g," ").toLowerCase();return n(x)!==""&&n(x)===n(y);};
 const PROT_FIELDS=[["nic","NIC","p_nic"],["bank_account","Account number","p_account"],["account_name","Account name","p_account_name"],["bank","Bank","p_bank"],["branch","Branch","p_branch"]];
+
+const MEALS=[["","Not asked yet"],["Full meal","Full meal"],["Something lighter","Something lighter"]];
+const unread=(n,one,many)=>n?" "+plural(n,one,many)+" couldn't be read, so "+(n===1?"it isn't":"they aren't")+" in the backup.":"";   // gone, or the download failed: nobody knows which
+/* Takes a path off the list of the ones a backup's own rows name, once each. One that could lead somewhere else never counts. */
+const isNamed=(paths,path)=>!/[\\?#%]/.test(path)&&path.split("/").every(x=>x&&x!=="."&&x!=="..")&&paths.delete(path);
+const mealChoices=v=>!v||MEALS.some(([k])=>k===v)?MEALS:MEALS.concat([[v,v]]);   // an answer that isn't one of the choices is kept and shown
 
 /* ---------- small helpers ---------- */
 const blankFilters=()=>({q:"",ageMin:"",ageMax:"",includeUnknownAge:false,plays:"",heightMin:"",heightMax:"",languages:"",skills:"",
@@ -47,6 +54,11 @@ function fmtPhone(p){
   return m?"+94 "+m[1]+" "+m[2]+" "+m[3]:String(p||"");
 }
 const safeUrl=u=>/^https?:\/\/[^\s"'<>]+$/i.test(String(u||"").trim())?String(u).trim():null;
+/* The address of a self-tape, or null. A WhatsApp link isn't one: it has someone's phone number in it. */
+function tapeUrl(u){
+  const s=safeUrl(u);
+  try{return s&&!/(^|\.)(wa\.me|whatsapp\.com)\.?$/i.test(new URL(s).hostname)?s:null;}catch(e){return null;}
+}
 const extLink=(u,label)=>{const s=safeUrl(u);return s?'<a href="'+esc(s)+'" target="_blank" rel="noopener noreferrer">'+esc(label||s)+'</a>':esc(label||u);};
 function initials(name){
   const w=String(name||"").replace(/[<>]/g," ").trim().split(/\s+/).filter(Boolean);
@@ -78,10 +90,33 @@ function picture(a,cls){
     (path?'<img alt="" data-headshot="'+esc(path)+'"'+(url?' src="'+esc(url)+'"':' hidden')+'>':"")+'</span>';
 }
 
+/* On a profile: the action, and where the keyboard goes when the button that was pressed has gone. */
+const press=k=>'[data-act="'+k+'"]', PROT_OPEN=[press("protected-hide"),press("protected-reveal")];
+const NEXT={"guardian-add":['[name="g_name"]'],"guardian-cancel":[press("guardian-add")],"guardian-save":[press("guardian-add")],
+  "note-cancel":[press("note-add")],"note-save":[press("note-add")],"grade-cancel":[press("grade-add")],"grade-save":[press("grade-add")],
+  "identity-show":[press("identity-edit")],"identity-edit":['[name="gender_identity"]'],"identity-cancel":[press("identity-edit")],"identity-save":[press("identity-edit")],
+  "protected-reveal":PROT_OPEN,"protected-hide":[press("protected-reveal")],"protected-edit":['[name="p_nic"]'],"protected-cancel":PROT_OPEN,"protected-save":PROT_OPEN,
+  "standing-set":[press("standing-set")+":not([disabled])"],"erase-cancel":[press("erase-open")]};
+
 /* ---------- the app ---------- */
 const App={
   root:null, current:"", busy:Promise.resolve(),
   filters:blankFilters(), shown:PAGE, ui:{},
+  erasing:{},   // by actor: what an unfinished erase left behind {unsure, partly}. Kept when the page is left, until a try settles it
+  pageTitle:"",   // set by a page that needs its own title while it is drawn: browsers name a PDF after it (sheet.js)
+  /* The to-do list, worked out each time a page is drawn, for the menu's number and the To do screen: C.todo's rows, or null if
+     that failed. dueOn: the date in Sri Lanka it was worked out for. */
+  due:[], dueOn:"",
+  readDue(){
+    const now=new Date();App.dueOn=C.slDate(now);
+    try{App.due=C.todo(S,now);}catch(e){console.error("The to-do list failed:",e);App.due=null;}   // the other pages still work without it
+    return App.due;
+  },
+  todoLabel(){
+    const n=(App.due||[]).length;
+    return "To do"+(n?'<span class="navn" aria-hidden="true">'+n+'</span><span class="sr">, '+plural(n,"thing","things")+' to do</span>':"");
+  },
+  picked:new Set(), addTo:{},   // actors ticked in the search results, and the board they're for (board.js)
   /* Revealed bank and ID values live only here, for one actor, until PROT_MS passes or the page changes. */
   prot:{id:null,values:null,edit:false,timer:null}, last4:{}, PROT_MS:60000, auditF:{action:"",person:""},
   token:0, lastRendered:null,   // token changes whenever revealed values are cleared: late answers from before are dropped
@@ -103,20 +138,43 @@ const App={
   },
   onVisibility(){if(document.visibilityState==="hidden"&&App.prot.values&&!App.prot.edit){App.hideProtected();App.render();}},
   psumBusy:{}, psumFailed:{},
-  reset(){App.psumBusy={};App.psumFailed={};App.imp=null;App.bk=null;App.hideProtected();App.lastRendered=null;App.auditF={action:"",person:""};App.last4={};App.filters=blankFilters();App.shown=PAGE;App.ui={};App.current="";App.busy=Promise.resolve();},
+  reset(){App.psumBusy={};App.psumFailed={};App.imp=null;App.bk=null;App.hideProtected();App.lastRendered=null;App.auditF={action:"",person:""};App.last4={};App.filters=blankFilters();App.shown=PAGE;App.picked=new Set();App.addTo={};App.ui={};App.erasing={};App.current="";App.busy=Promise.resolve();},
   start(root){
     App.root=root||document.getElementById("app");
     document.addEventListener("visibilitychange",()=>App.onVisibility());
     window.addEventListener("pagehide",()=>App.hideProtected());
-    window.addEventListener("hashchange",()=>{if((location.hash||"#actors")!==App.current)App.render(location.hash);});
+    window.addEventListener("hashchange",()=>{
+      const pressed=App.pressed===location.hash;App.pressed="";
+      if((location.hash||"#actors")===App.current)return;
+      App.render(location.hash||"#actors");App.toHeading();   // no #: the first screen
+
+      if(pressed)window.scrollTo(0,0);   // going back is left to the browser, which knows where they were
+    });
     CStore.on(()=>App.render());
     CStore.boot();
   },
   go(hash){
     App.ui={};App.hideProtected();
     if(location.hash!==hash){App.current=hash;location.hash=hash;}
-    App.render(hash);
+    App.render(hash);App.toHeading();
     window.scrollTo&&window.scrollTo(0,0);
+  },
+  pressed:"",   // the link just pressed, until its page opens
+  /* On a new page the keyboard starts at its heading, and screen readers say it: the link or button pressed has gone. */
+  toHeading(){
+    const h=App.root.querySelector("main h1");
+    if(h){h.tabIndex=-1;h.focus({preventScroll:true});}
+  },
+  /* Scrolls just enough that what the keyboard is on isn't behind the menu, or behind the bar that stays at the foot of the
+     screen. What is out of sight altogether is left alone: they have scrolled away from it. */
+  uncover(el){
+    const doc=el.ownerDocument, win=doc.defaultView, menu=doc.querySelector(".topbar"), bars=[...doc.querySelectorAll(".savebar,.addbar")];
+    if(menu&&menu.contains(el))return;
+    const at=x=>x.getBoundingClientRect(), r=at(el.closest(".msent")||/^(checkbox|radio|file)$/.test(el.type)&&el.closest("label")||el);
+    if(r.bottom<=0||r.top>=win.innerHeight)return;
+    const top=(menu?at(menu).bottom:0)+8, foot=Math.min(win.innerHeight,...bars.filter(b=>el.compareDocumentPosition(b)&Node.DOCUMENT_POSITION_FOLLOWING).map(b=>at(b).top))-8;
+    if(r.bottom>foot&&r.top>top){if(!bars.some(b=>b.contains(el)))win.scrollBy(0,Math.min(r.bottom-foot,r.top-top));}
+    else if(r.top<top&&r.bottom<foot)win.scrollBy(0,r.top-top);
   },
   render(hash){
     const root=App.root||document.getElementById("app");if(!root)return;
@@ -127,12 +185,14 @@ const App={
       if(h==="#audit")S.auditLoaded=false;   // reload the log on every entry, however we got here
       if(App.lastRendered==="#import"&&App.imp&&!App.imp.running)App.imp=null;   // the picked files hold personal data: drop them on leaving
       if(App.lastRendered==="#backup"&&App.bk&&!App.bk.busy)App.bk=null;          // so does a picked backup file
+      if(App.lastRendered==="#actors")delete App.addTo.back;   // the search was for that board on this visit only
       if(App.lastRendered!==null){App.ui={};App.hideProtected();}
     }
     App.lastRendered=h;
-    App.current=h;
+    App.current=h;App.pageTitle="";
     try{root.innerHTML=App.html(h);}
     catch(e){console.error(e);root.innerHTML='<main><div class="card">Something went wrong. Reload the page and try again.</div></main>';}
+    document.title=App.pageTitle||"Cassey";
     App.fillPictures(root);
   },
   html(hash){
@@ -141,11 +201,12 @@ const App={
     if(!S.me)return '<div class="center signin"><img src="img/logo-colour.png" alt="Kehelmala Productions" class="signin-logo"><h1>Cassey<span class="dot">.</span></h1><p class="muted">Kehelmala Productions casting</p><button class="primary" onclick="CStore.signIn()">Sign in with Microsoft</button></div>';
     if(S.me.pending)return '<div class="center signin"><img src="img/logo-colour.png" alt="Kehelmala Productions" class="signin-logo"><h1>Waiting for approval</h1><p class="muted">You\'re signed in as '+esc(S.me.email||S.me.name)+'. The admin needs to approve your account before you can use Cassey. Once they have, reload this page.</p><button type="button" onclick="CStore.signOut()">Sign out</button></div>';
     const route=hash.replace(/^#/,"")||"actors";
+    App.readDue();
     return App.topbar(route)+'<main class="'+(route.startsWith("actor-")?"wide":"")+'">'+App.screen(route)+"</main>";
   },
   topbar(route){
-    const isOn=k=>route===k||(k==="actors"&&route.startsWith("actor-"));
-    const nav=NAV.map(([k,l])=>'<a href="#'+k+'"'+(isOn(k)?' class="on" aria-current="page"':"")+'>'+l+'</a>').join("");
+    const isOn=k=>route===k||(k==="actors"&&route.startsWith("actor-"))||(k==="productions"&&route.startsWith("production-"));
+    const nav=NAV.map(([k,l])=>'<a href="#'+k+'"'+(isOn(k)?' class="on" aria-current="page"':"")+'>'+(k==="todo"?App.todoLabel():l)+'</a>').join("");
     const more=MORE.map(([k,l])=>'<a href="#'+k+'">'+l+'</a>').join("")+(S.mode==="live"?'<button type="button" class="linkish" onclick="CStore.signOut()">Sign out</button>':"");
     return '<header class="topbar"><a class="brand" href="#actors" aria-label="Cassey, actors"><img src="img/logo-colour.png" alt="Kehelmala Productions" class="logo"><span class="word">Cassey<span class="dot">.</span></span></a>'+
       '<nav class="nav" aria-label="Main">'+nav+'</nav>'+
@@ -154,6 +215,7 @@ const App={
   },
   screen(route){
     if(route==="actors")return App.listScreen();
+    if(route.startsWith("actor-"))CCasting.enter(route);   // its forms keep what is typed
     if(route==="actor-new")return App.editScreen(null);
     if(route.startsWith("actor-")){
       const edit=route.endsWith("/edit"), id=route.slice(6).replace(/\/edit$/,"");
@@ -165,8 +227,9 @@ const App={
     if(route==="import")return App.importScreen();
     if(route==="backup")return App.backupScreen();
     if(route==="people")return App.peopleScreen();
+    const casting=CCasting.screen(route);if(casting!==undefined)return casting;
     const all=NAV.concat(MORE), r=all.find(x=>x[0]===route);
-    if(r)return '<h1 class="page-title">'+r[1]+'</h1><p class="muted">'+(NEXT_PART.includes(route)?"Coming in the next part.":"Coming in a later step.")+'</p>';
+    if(r)return '<h1 class="page-title">'+r[1]+'</h1><p class="muted">There are no settings to change in Cassey.</p>';
     return '<h1 class="page-title">Not found</h1><p><a href="#actors">Back to actors</a></p>';
   },
 
@@ -216,10 +279,10 @@ const App={
     if(canX)out+='<div class="prow"><button type="button" data-act="actor-export" data-id="'+esc(a.id)+'">Export my data</button>'+
       '<p class="muted small">Everything Cassey holds about this actor, as one file, for a request to see their data. Recorded in the audit log.</p></div>';
     if(canD){
-      if(ui.eraseOpen)out+='<div class="erasebox" data-panel="erase"><p><strong>Erase this actor.</strong> Their contact details, photos, grades, notes, preferences, bank and ID details and media links are deleted for good. '+
+      if(ui.eraseOpen)out+='<div class="erasebox" data-panel="erase"><p><strong>Erase this actor.</strong> Their contact details, photos, grades, notes, preferences, message records, bank and ID details, media links and any unfinished casting are deleted for good. '+
         'If they have worked on a production, their name stays on that record.</p>'+
-        '<label>Type the actor\'s full name to confirm<input name="erase_name" autocomplete="off" spellcheck="false"></label>'+
-        '<div class="factions"><button type="button" class="danger" data-act="erase-confirm" data-id="'+esc(a.id)+'">Erase for good</button><button type="button" data-act="erase-cancel">Cancel</button><span class="form-error" role="alert"></span></div></div>';
+        '<label>Type the actor\'s full name to confirm<input name="erase_name" autocomplete="off" spellcheck="false" value="'+esc(ui.eraseName)+'"></label>'+
+        '<div class="factions"><button type="button" class="danger" data-act="erase-confirm" data-id="'+esc(a.id)+'">Erase for good</button><button type="button" data-act="erase-cancel">Cancel</button><span class="form-error" role="alert">'+esc(ui.eraseError)+'</span></div></div>';
       else out+='<div class="prow"><button type="button" class="danger-ghost" data-act="erase-open">Erase…</button><p class="muted small">For a request to be forgotten. Can\'t be undone.</p></div>';
     }
     return out+'</section>';
@@ -271,7 +334,7 @@ const App={
     const head='<h1 class="page-title">Import</h1>';
     if(!CStore.can("manage_people"))return head+'<p class="muted">Only the admin can import.</p>';
     const I=App.imp=App.imp||{names:[],ignored:0,files:{},plan:null,running:false,progress:null,result:null,error:""};
-    const intro='<p class="muted">Load the CSV files the converter made. Importing again updates people by their import reference and never adds them twice. Re-importing updates name, contact and experience fields from the files; standing, bank and identity of existing actors are left alone. Nothing is shown here but counts.</p>';
+    const intro='<p class="muted">Load the CSV files the converter made. Importing again updates people by their import reference and never adds them twice. Re-importing updates an actor\'s own name, contact and experience fields from the files. A date of birth is only filled in where there is none: one already on the profile is never changed. An actor who already has a guardian keeps them as they are and isn\'t given another. Standing, bank and identity of existing actors are left alone. Nothing is shown here but counts.</p>';
     const picker='<div class="importpick"><label>CSV files<input type="file" name="import_files" multiple accept=".csv,text/csv" data-act="import-files"'+(I.running?" disabled":"")+'></label></div>';
     let body="";
     const unsavedMsg=l=>l&&l.length?'Bank or identity details were not saved for: '+l.map(esc).join(", ")+'. Enter these by hand on each profile.':"";
@@ -297,10 +360,12 @@ const App={
       body+='<div class="importprogress" role="status"><progress max="'+esc(pr.total||1)+'" value="'+esc(pr.done)+'"></progress> <span class="small muted">'+esc(pr.done)+' of '+esc(pr.total)+'</span></div>';
     }
     if(I.result){
-      const r=I.result,n=r.failed.length;
+      const r=I.result,n=r.failed.length,differ=r.differ||[],dobs=r.dobs||[],broken=r.failed.some(f=>!f.check);   // check: nothing went wrong, but a person has to look
       body+='<div class="card importdone"><h2>'+(n?"Imported, with "+plural(n,"problem","problems"):"Imported")+'</h2>'+
         '<p class="muted">'+esc(r.done)+' steps done. '+esc(r.counts.actors_created)+' new actors, '+esc(r.counts.actors_updated)+' updated, '+esc(r.counts.actors_skipped)+' unchanged.</p>'+
-        (n?'<ul class="importfail">'+r.failed.map(f=>'<li><span class="mono">'+esc(f.import_ref)+'</span> '+esc(f.why)+'</li>').join("")+'</ul><p class="small muted">Fix the cause, then import the same files again. Bank and identity details are only added for new actors, so enter any listed above by hand.</p>':"")+
+        (n?'<ul class="importfail">'+r.failed.map(f=>'<li><span class="mono">'+esc(f.import_ref)+'</span> '+esc(f.why)+'</li>').join("")+'</ul>'+(broken?'<p class="small muted">Fix the cause, then import the same files again. Bank and identity details are only added for new actors, so enter any listed above by hand.</p>':""):"")+
+        (differ.length?'<p>'+esc(plural(r.counts.guardians_differ,"guardian is","guardians are"))+' different in the files. Cassey kept what is on the profiles, so check: '+differ.map(esc).join(", ")+'.</p>':"")+
+        (dobs.length?'<p>'+esc(plural(dobs.length,"date of birth is","dates of birth are"))+' different in the files. Cassey kept what is on the profiles, so check: '+dobs.map(esc).join(", ")+'.</p>':"")+
         (r.unsaved&&r.unsaved.length?'<p class="form-error" role="alert">'+unsavedMsg(r.unsaved)+'</p>':"")+
         '<button type="button" data-act="import-clear">Import more files</button></div>';
     }
@@ -321,7 +386,7 @@ const App={
     if(B.busy)out+='<p class="bkbusy" role="status">'+esc(B.busy)+'</p>';
     if(B.msg)out+='<div class="card bkdone" role="status">'+esc(B.msg)+'</div>';
     out+='<section class="card bkpanel" data-panel="backup-make"><h2>Back up now</h2>'+
-      '<p class="muted">Makes one encrypted file with every actor, note, grade, headshot and audit entry. Bank and ID numbers stay encrypted inside it. '+
+      '<p class="muted">Makes one encrypted file with every actor, casting, note, grade, photo, message record and audit entry. Bank and ID numbers stay encrypted inside it. '+
       'Choose a passphrase of at least '+BK_MIN+' characters and keep it somewhere safe: without it the file can\'t be opened, and nobody can reset it.</p>'+
       '<div class="frow"><label>Passphrase<input type="password" name="bk_pass" autocomplete="new-password"'+dis+'></label>'+
       '<label>Passphrase again<input type="password" name="bk_pass2" autocomplete="new-password"'+dis+'></label></div>'+
@@ -336,12 +401,12 @@ const App={
     if(B.check){
       const k=B.check;
       out+='<div class="bkcheck"><h3>This backup opens.</h3><p class="small muted">'+(k.made_at?"Made "+esc(fmtDate(k.made_at))+". ":"")+
-        esc(plural(k.files,"headshot file","headshot files"))+". "+(k.hasKey?"Holds the data key.":"Has no data key: its bank and ID numbers could not be read after a restore.")+'</p>'+counts(k.counts)+'</div>';
+        esc(photoCount(k.files,k.costumes))+". "+(k.hasKey?"Holds the data key.":"Has no data key: its bank and ID numbers could not be read after a restore.")+'</p>'+counts(k.counts)+'</div>';
     }
     if(B.result){
       const r=B.result;
-      out+=(r.warn?'<p class="form-error" role="alert">'+esc(r.warn)+'</p>':"")+'<div class="bkcheck"><h3>Restored.</h3><p class="small muted">'+esc(plural(r.files,"headshot file","headshot files"))+' put back'+
-        (r.failed?", "+esc(r.failed)+" could not be uploaded":"")+'. People sign in again and the admin approves them on the Team screen.</p>'+counts(r.counts)+'</div>';
+      out+=(r.warn?'<p class="form-error" role="alert">'+esc(r.warn)+'</p>':"")+'<div class="bkcheck"><h3>Restored.</h3><p class="small muted">'+esc(photoCount(r.files,r.costumes))+' put back'+
+        (r.failed?", "+esc(r.failed)+" not put back":"")+'. People sign in again and the admin approves them on the Team screen.</p>'+counts(r.counts)+'</div>';
     }
     return out+'</section>';
   },
@@ -374,18 +439,23 @@ const App={
         B.check=null;B.result=null;B.busy="Making the backup…";App.render();
         const key=await CStore.rpc("backup_key");
         const tables=await CStore.rpc("backup_export");
-        const files=[];let missing=0;
+        const files=[];let missing=0, missingCostumes=0;
         for(const a of (tables&&tables.actors)||[]){
           if(!a.headshot_path)continue;
           const bytes=await CStore.headshotBytes(a.headshot_path);
           if(bytes)files.push({path:a.headshot_path,bytes});else missing++;
+        }
+        for(const p of (tables&&tables.costume_photos)||[]){
+          const bytes=await CStore.costumeBytes(p.path);
+          if(bytes)files.push({path:IN_COSTUMES+p.path,bytes});else missingCostumes++;
         }
         B.busy="Encrypting…";App.render();
         const enc=await CBackup.encrypt(CBackup.pack(tables,files,key),p1);
         const d=new Date(), name="cassey-backup-"+d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0")+".cassey";
         App.saveFile(name,enc);
         await CStore.markBackedUp(d.toISOString());
-        B.msg="Backup made: "+name+". Check the file was saved, then store it in the restricted OneDrive folder."+(missing?" "+plural(missing,"headshot file was","headshot files were")+" missing and not included.":"");
+        B.msg="Backup made: "+name+". Check the file was saved, then store it in the restricted OneDrive folder."+unread(missing,"headshot file","headshot files")+unread(missingCostumes,"costume photo","costume photos")+
+          (missing+missingCostumes?" Back up again to try to include them.":"");
       }else if(name==="backup-check"||name==="backup-restore"){
         const [pass]=App.takePass(["bk_rpass"]);
         const restore=name==="backup-restore";
@@ -396,21 +466,30 @@ const App={
         B.busy="Opening the backup…";App.render();
         const data=await App.bkOpen(B,pass);
         const counts={};Object.keys(data.tables||{}).forEach(t=>{counts[t]=Array.isArray(data.tables[t])?data.tables[t].length:0;});
-        if(!restore){B.check={counts,files:data.files.length,hasKey:!!data.data_key,made_at:data.made_at};return;}
+        const costumes=data.files.filter(f=>f.path.startsWith(IN_COSTUMES)).length;
+        if(!restore){B.check={counts,files:data.files.length-costumes,costumes,hasKey:!!data.data_key,made_at:data.made_at};return;}
         if(!data.data_key)stop("This backup has no data key, so its bank and ID numbers could not be read. Nothing was restored.","open");
         B.busy="Restoring…";App.render();
         await CStore.rpc("restore_key",{k:data.data_key});
         const done=await CStore.rpc("backup_import",{p:data.tables});
         // the tables are in now: from here on it is a restore, whatever else goes wrong
         B.file=null;B.name="";
-        const R=B.result={counts:done||counts,files:0,failed:0,warn:""};
+        const R=B.result={counts:done||counts,files:0,costumes:0,failed:0,warn:""};let failedCostumes=0, refused=0;
+        const paths=(t,k)=>new Set((data.tables[t]||[]).map(r=>r[k]).filter(Boolean)), heads=paths("actors","headshot_path"), clothes=paths("costume_photos","path");
         try{
-          B.busy="Putting the headshots back…";App.render();
-          for(const f of data.files){try{await CStore.putHeadshot(f.path,f.bytes);R.files++;}catch(e){R.failed++;}}
-          await CStore.rpc("backup_restore_files",{p_files:R.files,p_failed:R.failed});
+          B.busy="Putting the photos back…";App.render();
+          for(const f of data.files){
+            if(!(f.path.startsWith(IN_COSTUMES)?isNamed(clothes,f.path.slice(IN_COSTUMES.length)):isNamed(heads,f.path))){R.failed++;refused++;continue;}
+            if(f.path.startsWith(IN_COSTUMES)){try{await CStore.putCostume(f.path.slice(IN_COSTUMES.length),f.bytes);R.costumes++;}catch(e){R.failed++;failedCostumes++;}}
+            else try{await CStore.putHeadshot(f.path,f.bytes);R.files++;}catch(e){R.failed++;}
+          }
+          await CStore.rpc("backup_restore_files",{p_files:R.files+R.costumes,p_failed:R.failed});
           await CStore.reload();
         }catch(e){R.unfinished=true;}
-        R.warn=[R.failed?"Restored, but the photos didn't all upload ("+R.failed+" missing). Add them on each profile.":"",
+        const lost=R.failed-refused;
+        R.warn=[lost?"Restored, but the photos didn't all upload ("+lost+" missing). "+(!failedCostumes?"Add them on each profile.":
+          (failedCostumes<lost?"Add headshots again on each profile, and costume photos":"Add costume photos again")+" on the production's board."):"",
+          refused?plural(refused,"file","files")+" in the backup "+(refused===1?"doesn't":"don't")+" match any photo in its records, so "+(refused===1?"it wasn't":"they weren't")+" put back.":"",
           R.unfinished?(R.failed?"":"Restored, but the last steps didn't finish. ")+"Reload the page to see everything.":""].filter(Boolean).join(" ");
       }
     }catch(e){
@@ -470,8 +549,8 @@ const App={
       '</form></details></aside>';
     const rows=shown.map((a,i)=>{
       const mb=minorBadge(a,true);
-      const sub=[a.screen_name?"“"+a.screen_name+"”":"",a.area||""].filter(Boolean).map(esc).join(" · ");
-      return '<li><a class="arow" href="#actor-'+esc(a.id)+'">'+picture(a,"thumb t"+(i%3))+
+      const sub=[a.known_as?"known as "+a.known_as:"",a.screen_name?"“"+a.screen_name+"”":"",a.area||""].filter(Boolean).map(esc).join(" · ");
+      return '<li class="pickrow">'+(C.isErased(a)?'<span></span>':'<label class="pick"><input type="checkbox" data-change="pick" value="'+esc(a.id)+'"'+(App.picked.has(a.id)?" checked":"")+' aria-label="Choose '+esc(a.full_name)+'"></label>')+'<a class="arow" href="#actor-'+esc(a.id)+'">'+picture(a,"thumb t"+(i%3))+
         '<span class="who"><strong class="name">'+esc(a.full_name)+'</strong>'+(sub?'<span class="sub">'+sub+'</span>':"")+'</span>'+
         '<span class="age">'+esc(ageText(a))+(mb?" "+mb:"")+'</span>'+
         '<span class="plays">'+esc([playsText(a),playRange(a)].filter(Boolean).join(" · "))+'</span>'+
@@ -490,7 +569,7 @@ const App={
       '<div class="bigsearch"><input name="q" form="filters" type="search" value="'+esc(f.q)+'" placeholder="Search by name or screen name" aria-label="Search actors by name" autocomplete="off"></div>'+
       '<div class="chips" aria-label="Standing">'+STANDINGS.map(s=>chip("standing",s,esc(C.standingLabel(s)),f.standing.includes(s))).join("")+
       '<span class="chip-gap"></span>'+chip("noHeadshot","","No headshot yet",f.noHeadshot)+chip("minors","","Under 18",f.minors)+'</div>'+
-      hidden+(shown.length?'<ol class="actor-list">'+rows+'</ol>'+more:hidden?"":'<p class="empty">No actors match. Try fewer filters.</p>')+
+      hidden+(shown.length?'<ol class="actor-list">'+rows+'</ol>'+more:hidden?"":'<p class="empty">No actors match. Try fewer filters.</p>')+CCasting.addBar()+
       '</section></div>';
   },
   readFilters(){
@@ -527,7 +606,7 @@ const App={
       ["Skills",esc((a.skills||[]).join(", "))],
       ["Area",esc(a.area||"")],
       ["Phone",(a.phones||[]).map(p=>esc(fmtPhone(p))).join("<br>")],
-      ["Email",a.email?'<a href="mailto:'+esc(a.email)+'">'+esc(a.email)+'</a>':""],
+      ["Email",!a.email?"":C.contactFor(a,S.guardians).guardian||S.mode!=="live"?esc(a.email):'<a href="mailto:'+esc(a.email)+'">'+esc(a.email)+'</a>'],   // a child's guardian gets the message, and the demo's addresses are invented
       ["Instagram",a.instagram?esc(a.instagram)+(a.tag_ok===true?' <span class="muted">· happy to be tagged</span>':a.tag_ok===false?' <span class="muted">· don’t tag</span>':""):""],
       ["Socials",esc(a.socials||"")]];
     let dl=facts.filter(f=>f[1]).map(f=>'<dt>'+f[0]+'</dt><dd>'+f[1]+'</dd>').join("");
@@ -539,17 +618,15 @@ const App={
         ' <span class="row-acts">'+(ui.identityShown?"":'<button type="button" class="linkish" data-act="identity-show">Show</button>')+'<button type="button" class="linkish" data-act="identity-edit">Edit</button></span>';
       dl+='<dt>Gender identity</dt><dd>'+v+'</dd>';
     }
-    const menu=ui.menu?'<div class="menu" role="menu" aria-label="'+(ui.menu==="whatsapp"?"WhatsApp":"Email")+' templates">'+
-      MSG_GROUPS.map(([g,items])=>'<div class="mgroup">'+g+'</div><div class="mgrid">'+items.map(t=>'<button type="button" role="menuitem" disabled>'+t+'</button>').join("")+'</div>').join("")+
-      '<p class="soon">Templates are coming soon, in the next part.</p></div>':"";
+    const menu=ui.menu?'<div class="menu" role="menu" aria-label="'+(ui.menu==="whatsapp"?"WhatsApp":"Email")+' templates">'+CCasting.messages.menu(a.id,ui.menu)+'</div>':"";
     const wa='<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l1.3-3.9A8 8 0 1 1 8 19.1L4 20z"/></svg>';
-    const msg='<div class="msg" data-menu-root><button type="button" class="wa" data-act="msg-menu" data-kind="whatsapp" aria-haspopup="menu" aria-expanded="'+(ui.menu==="whatsapp")+'">'+wa+'WhatsApp ▾</button>'+
+    const msg=C.isErased(a)?"":'<div class="msg" data-menu-root><button type="button" class="wa" data-act="msg-menu" data-kind="whatsapp" aria-haspopup="menu" aria-expanded="'+(ui.menu==="whatsapp")+'">'+wa+'WhatsApp ▾</button>'+
       '<button type="button" class="em" data-act="msg-menu" data-kind="email" aria-haspopup="menu" aria-expanded="'+(ui.menu==="email")+'">Email ▾</button>'+menu+'</div>';
     const shot=(!a.headshot_path&&safeUrl(a.headshot_link))?'<a class="orig" href="'+esc(safeUrl(a.headshot_link))+'" target="_blank" rel="noopener noreferrer">Open original</a>':"";
     const side='<section class="side">'+
       '<figure class="polaroid">'+picture(a,"photo")+'<figcaption>'+esc(caption)+'</figcaption></figure>'+
       '<div class="shot-acts"><label class="linkish upload">'+(a.headshot_path?"Replace headshot":"Upload headshot")+'<input type="file" accept="image/*" data-act="headshot-upload" data-id="'+esc(a.id)+'" hidden></label>'+shot+'</div>'+
-      '<h1 class="name">'+esc(a.full_name)+'</h1>'+(a.screen_name?'<p class="screen">“'+esc(a.screen_name)+'”</p>':"")+
+      '<h1 class="name">'+esc(a.full_name)+'</h1>'+(a.known_as?'<p class="screen">Known as '+esc(a.known_as)+'</p>':"")+(a.screen_name?'<p class="screen">“'+esc(a.screen_name)+'”</p>':"")+
       '<div class="badges">'+badges+'</div>'+flag+
       '<dl class="facts">'+dl+'</dl>'+msg+
       '<button type="button" class="edit" data-act="actor-edit" data-id="'+esc(a.id)+'">Edit details</button></section>';
@@ -560,16 +637,17 @@ const App={
     const stat=(label,value,cls)=>'<div class="stat'+(cls?" "+cls:"")+'"><div class="slabel">'+label+'</div><div class="svalue">'+value+'</div></div>';
     const stats='<div class="stats">'+stat("Productions with us",esc(sum.productions))+stat("Last worked",sum.lastWorked?esc(fmtMonth(sum.lastWorked)):"—")+
       stat("Audition grade",sum.gradeAvg!==null?esc(sum.gradeAvg.toFixed(1))+'<span class="of"> / 5</span>':"—")+
-      (fees?stat("Total paid",'—<span class="of">payments come next part</span>',"hint"):"")+'</div>';
+      (fees?stat("Total paid",'—<span class="of">Payments aren\'t kept in Cassey yet</span>',"hint"):"")+'</div>';
     const prow=castings.map((c,i)=>{
       const r=sum.rows[i];
       const docs='<span class="dchip none">No documents yet</span>'+
         '<span class="docwrap" data-menu-root><button type="button" class="docbtn" data-act="doc-menu" data-id="'+esc(c.id)+'" aria-haspopup="menu" aria-expanded="'+(ui.docMenu===c.id)+'">＋ Document ▾</button>'+
-        (ui.docMenu===c.id?'<div class="menu small" role="menu" aria-label="Add a document">'+DOC_KINDS.map(d=>'<button type="button" role="menuitem" disabled>'+d+'</button>').join("")+'<p class="soon">Documents are coming soon, in the next part.</p></div>':"")+'</span>';
-      return '<tr><td class="pname" data-label="Production">'+esc(r.production||"Unknown production")+'</td><td data-label="Role">'+esc(r.role)+'</td><td data-label="Dates">'+esc(fmtDate(r.dates))+'</td>'+
+        (ui.docMenu===c.id?'<div class="menu small" role="menu" aria-label="Add a document">'+DOC_KINDS.map(d=>'<button type="button" role="menuitem" disabled>'+d+'</button>').join("")+'<p class="soon">Documents can\'t be made in Cassey yet.</p></div>':"")+'</span>';
+      return '<tr><td class="pname" data-label="Production">'+esc(r.production||"Unknown production")+'</td><td data-label="Role">'+esc(r.role)+'</td>'+
+        '<td data-label="Step">'+esc(C.stageLabel(r.stage))+(r.inCasting?' <span class="pill ps-casting">In casting</span>':"")+'</td><td data-label="Dates">'+(r.days.length?esc(CCasting.kit.dateRun(r.days)):"—")+'</td>'+
         (fees?'<td data-label="Fee">—</td><td data-label="Paid">—</td>':"")+'<td data-label="Consent">—</td><td data-label="Voucher">—</td><td class="docs" data-label="Documents">'+docs+'</td></tr>';
     }).join("");
-    const ptable='<section class="block"><h2>Productions</h2>'+(castings.length?'<table class="ptable"><thead><tr><th>Production</th><th>Role</th><th>Dates</th>'+(fees?"<th>Fee</th><th>Paid</th>":"")+'<th>Consent</th><th>Voucher</th><th>Documents</th></tr></thead><tbody>'+prow+'</tbody></table>':'<p class="empty">No productions with Kehelmala yet.</p>')+'</section>';
+    const ptable='<section class="block"><h2>Productions</h2>'+(castings.length?'<table class="ptable"><thead><tr><th>Production</th><th>Role</th><th>Step</th><th>Dates</th>'+(fees?"<th>Fee</th><th>Paid</th>":"")+'<th>Consent</th><th>Voucher</th><th>Documents</th></tr></thead><tbody>'+prow+'</tbody></table>':'<p class="empty">No productions with Kehelmala yet.</p>')+CCasting.addOne(a.id)+'</section>';
 
     /* standing */
     let st='<section class="block standing" data-panel="standing"><h2>Standing</h2>'+(gated(a.standing)?'<div class="st-now">'+pill(a.standing)+'</div>':"");
@@ -584,17 +662,28 @@ const App={
     }
     st+='<span class="form-error" role="alert"></span></section>';
 
-    /* guardians */
+    /* What is typed in these forms is kept when the page is drawn again: see formTag in casting.js. */
+    const keptForm=kind=>CCasting.kit.formTag(kind,'subform" data-panel="'+kind+'-form');
+    /* guardians: what is missing or wrong can be put right here, because messages go to them and greet them by name */
+    const guardianForm=g=>{
+      if((ui.guardianSeen||{}).id!==g.id)ui.guardianSeen=g;   // to tell whether a colleague has changed them meanwhile
+      const inp=CCasting.kit.inp, row={guardian_name:g.name,guardian_relationship:g.relationship,guardian_phone:g.phone,guardian_email:g.email};
+      return CCasting.kit.formTag("guardianname","gname",g.id)+inp(row,"guardian_name","Name")+inp(row,"guardian_relationship","Relationship")+inp(row,"guardian_phone","Phone","tel")+inp(row,"guardian_email","Email","email")+
+        '<div class="factions"><button type="button" class="primary" data-act="guardian-name-save" data-id="'+esc(g.id)+'">Save details</button>'+
+        '<button type="button" data-act="guardian-name-cancel" data-id="'+esc(g.id)+'">Cancel</button><span class="form-error" role="alert"></span></div></form>';
+    };
+    const guardianCard=g=>'<div class="gcard"><strong>'+(g.name?esc(g.name):'<span class="muted">Name not given</span>')+'</strong>'+(ui.guardianName===g.id?guardianForm(g)
+      :(g.relationship?'<span class="muted">'+esc(g.relationship)+'</span>':"")+(g.phone?'<span>'+esc(fmtPhone(g.phone))+'</span>':"")+(g.email?'<span>'+esc(g.email)+'</span>':"")+
+        '<button type="button" class="linkish" data-act="guardian-name" data-id="'+esc(g.id)+'">'+(g.name?'Edit details<span class="sr"> of '+esc(g.name)+'</span>':"Add name or edit details")+'</button>')+'</div>';
     let gb="";
     if(minor||maybe||guardians.length||ui.guardianForm){
       gb='<section class="block guardians" data-panel="guardian"><h2>Guardian</h2>'+
         (minor&&!guardians.length?'<p class="warn">This actor is under 18. Add a guardian before sending anything.</p>':"")+
         (maybe?'<p class="warn">This actor may be under 18. Check their age and add the date of birth. Until then, contact only a parent or guardian.</p>':"")+
-        '<div class="gcards">'+guardians.map(g=>'<div class="gcard"><strong>'+(g.name?esc(g.name):'<span class="muted">Name not given</span>')+'</strong>'+
-          (g.relationship?'<span class="muted">'+esc(g.relationship)+'</span>':"")+(g.phone?'<span>'+esc(fmtPhone(g.phone))+'</span>':"")+(g.email?'<span>'+esc(g.email)+'</span>':"")+'</div>').join("")+'</div>'+
-        (ui.guardianForm?'<div class="subform"><div class="frow"><label>Name<input name="g_name"></label><label>Relationship<input name="g_relationship" placeholder="Mother, uncle…"></label></div>'+
+        '<div class="gcards">'+guardians.map(guardianCard).join("")+'</div>'+
+        (ui.guardianForm?keptForm("guardian")+'<div class="frow"><label>Name<input name="g_name"></label><label>Relationship<input name="g_relationship" placeholder="Mother, uncle…"></label></div>'+
           '<div class="frow"><label>Phone<input name="g_phone" type="tel"></label><label>Email<input name="g_email" type="email"></label></div>'+
-          '<div class="factions"><button type="button" class="primary" data-act="guardian-save" data-id="'+esc(a.id)+'">Save guardian</button><button type="button" data-act="guardian-cancel">Cancel</button><span class="form-error" role="alert"></span></div></div>'
+          '<div class="factions"><button type="button" class="primary" data-act="guardian-save" data-id="'+esc(a.id)+'">Save guardian</button><button type="button" data-act="guardian-cancel">Cancel</button><span class="form-error" role="alert"></span></div></form>'
           :'<button type="button" class="addbtn" data-act="guardian-add">＋ Add guardian</button>')+'</section>';
     }
 
@@ -612,26 +701,37 @@ const App={
       ?{at:n.created_at,head:["Audition grade",n.production,n.overall!=null?n.overall.toFixed(1)+" / 5":"",n.author].filter(Boolean).join(" · "),body:n.body||""}
       :{at:n.created_at||"",head:[n.author,n.label,fmtDate(n.created_at)].filter(Boolean).join(" · "),body:n.body||""});
     const notesHtml=items.map(n=>'<article class="postit'+(n.body.length>180?" long":"")+'"><span class="tape" aria-hidden="true"></span><div class="phead">'+esc(n.head)+'</div><div class="pbody">'+esc(n.body)+'</div></article>').join("");
-    const noteForm=ui.noteForm?'<div class="subform" data-panel="note"><p class="guide">'+GUIDE+'</p><label>Note<textarea name="body" rows="4"></textarea></label>'+
+    const noteForm=ui.noteForm?keptForm("note")+'<p class="guide">'+GUIDE+'</p><label>Note<textarea name="body" rows="4"></textarea></label>'+
       '<label>Label<select name="label">'+NOTE_LABELS.map(l=>'<option value="'+l+'">'+(l||"General")+'</option>').join("")+'</select></label>'+
-      '<div class="factions"><button type="button" class="primary" data-act="note-save" data-id="'+esc(a.id)+'">Save note</button><button type="button" data-act="note-cancel">Cancel</button><span class="form-error" role="alert"></span></div></div>'
+      '<div class="factions"><button type="button" class="primary" data-act="note-save" data-id="'+esc(a.id)+'">Save note</button><button type="button" data-act="note-cancel">Cancel</button><span class="form-error" role="alert"></span></div></form>'
       :'<button type="button" class="addbtn" data-act="note-add">＋ Add note</button>';
     const scoreField=k=>'<label>'+k.charAt(0).toUpperCase()+k.slice(1)+' (1 to 5)<input type="number" name="g_'+k+'" min="1" max="5" step="1" inputmode="numeric"></label>';
     const prodOpts=[...S.productions.values()].sort((x,y)=>String(x.title||"").localeCompare(String(y.title||""))).map(p=>'<option value="'+esc(p.id)+'">'+esc(p.title||"")+'</option>').join("");
-    const gradeForm=ui.gradeForm?'<div class="subform" data-panel="grade"><p class="guide">'+GUIDE+'</p>'+
+    const gradeForm=ui.gradeForm?keptForm("grade")+'<p class="guide">'+GUIDE+'</p>'+
       '<div class="gscores">'+C.GRADE_KEYS.map(scoreField).join("")+'</div>'+
       '<label>Production<select name="g_production"><option value="">Open audition or none</option>'+prodOpts+'</select></label>'+
       '<label>Comment<textarea name="g_comment" rows="3"></textarea></label>'+
-      '<div class="factions"><button type="button" class="primary" data-act="grade-save" data-id="'+esc(a.id)+'">Save grade</button><button type="button" data-act="grade-cancel">Cancel</button><span class="form-error" role="alert"></span></div></div>'
+      '<div class="factions"><button type="button" class="primary" data-act="grade-save" data-id="'+esc(a.id)+'">Save grade</button><button type="button" data-act="grade-cancel">Cancel</button><span class="form-error" role="alert"></span></div></form>'
       :'<button type="button" class="addbtn" data-act="grade-add">＋ Add audition grade</button>';
     const feedback='<section class="block"><h2>Feedback and notes</h2>'+(notesHtml?'<div class="postits">'+notesHtml+'</div>':'<p class="empty">No feedback or notes yet.</p>')+'<div class="addrow">'+noteForm+gradeForm+'</div></section>';
 
-    const main='<section class="pmain">'+stats+ptable+gb+st+feedback+details+App.protectedSection(a)+App.privacySection(a)+'</section>';
+    const main='<section class="pmain">'+CCasting.messageTo(a.id)+stats+ptable+gb+st+feedback+details+App.protectedSection(a)+App.privacySection(a)+'</section>';
     return '<p class="crumb"><a href="#actors">← Actors</a></p><div class="profile">'+side+main+'</div>';
   },
 
   /* ---------- add / edit ---------- */
+  /* ui.actorForm: seen, the answers when the page was opened, and drawn, the ones the form was last drawn with. */
   editScreen(a){
+    const drawn=App.actorRow(a);
+    App.ui.actorForm={seen:(App.ui.actorForm||{seen:drawn}).seen,drawn};
+    return App.actorFormHtml(a);
+  },
+  /* An actor's answers as the form gives them back, to compare with what is in the form. */
+  actorRow(a){
+    const d=document.createElement("div");d.innerHTML=App.actorFormHtml(a);
+    return App.readActorForm(d.querySelector("form")).row;
+  },
+  actorFormHtml(a){
     const isNew=!a;a=a||{};
     const v=k=>esc(a[k]==null?"":a[k]);
     const inp=(k,label,type,extra)=>'<label>'+label+'<input name="'+k+'" type="'+(type||"text")+'" value="'+v(k)+'"'+(extra||"")+'></label>';
@@ -640,9 +740,10 @@ const App={
     const tag=a.tag_ok===true?"yes":a.tag_ok===false?"no":"";
     const sel=(k,opts,cur)=>'<select name="'+k+'">'+opts.map(([val,l])=>'<option value="'+esc(val)+'"'+(String(cur)===val?" selected":"")+'>'+esc(l)+'</option>').join("")+'</select>';
     return '<p class="crumb"><a href="'+(isNew?"#actors":"#actor-"+esc(a.id))+'">← '+(isNew?"Actors":esc(a.full_name))+'</a></p>'+
-      '<form class="editform" data-form="actor" data-id="'+esc(a.id||"")+'" autocomplete="off"><h1 class="page-title">'+(isNew?"New actor":"Edit details")+'</h1>'+
-      '<fieldset><legend>Identity</legend><div class="grid2">'+inp("full_name","Full name *","text",' required')+inp("screen_name","Preferred or screen name")+
-        inp("dob","Date of birth","date")+'<label>Phone numbers<textarea name="phones" rows="2" placeholder="One per line">'+esc((a.phones||[]).join("\n"))+'</textarea></label>'+
+      CCasting.kit.formTag("actor","editform",a.id||"")+'<h1 class="page-title">'+(isNew?"New actor":"Edit details")+'</h1>'+
+      '<fieldset><legend>Identity</legend><div class="grid2">'+inp("full_name","Full name *","text",' required')+
+        '<label>Known as<input name="known_as" type="text" value="'+v("known_as")+'"><span class="muted small">The name they go by. Messages greet them by it.</span></label>'+inp("screen_name","Preferred or screen name")+
+        inp("dob","Date of birth","date",' max="9999-12-31"')+'<label>Phone numbers<textarea name="phones" rows="2" placeholder="One per line">'+esc((a.phones||[]).join("\n"))+'</textarea></label>'+
         inp("email","Email","email")+inp("socials","Social handles")+inp("instagram","Instagram")+
         '<label>Happy to be tagged in our videos'+sel("tag_ok",[["","Not asked yet"],["yes","Yes"],["no","No"]],tag)+'</label></div></fieldset>'+
       '<fieldset><legend>Roles open to playing</legend><div class="checks">'+PLAYS.map(p=>'<label class="check"><input type="checkbox" name="plays" value="'+p+'"'+((a.plays||[]).includes(p)?" checked":"")+'> '+p[0].toUpperCase()+p.slice(1)+'</label>').join("")+'</div>'+
@@ -657,8 +758,8 @@ const App={
         '<div class="grid2"><label>Links to past work<textarea name="past_work_links" rows="3" placeholder="One link per line">'+esc((a.past_work_links||[]).join("\n"))+'</textarea></label>'+
         '<label>Audition and self-tape links<textarea name="media_links" rows="3" placeholder="link | label | date checked (YYYY-MM-DD), one per line; leave a slot empty if unknown">'+esc(media)+'</textarea></label></div></fieldset>'+
       '<fieldset><legend>Preferences</legend><div class="grid2">'+inp("dietary","Dietary restrictions and preferences")+
-        '<label>Meal preference'+sel("meal_pref",[["","Not asked yet"],["Full meal","Full meal"],["Something lighter","Something lighter"]],a.meal_pref||"")+'</label>'+inp("source","Where they came from")+'</div></fieldset>'+
-      '<p class="muted small">Bank and ID details are added in a later step.</p>'+
+        '<label>Meal preference'+sel("meal_pref",mealChoices(a.meal_pref),a.meal_pref||"")+'</label>'+inp("source","Where they came from")+'</div></fieldset>'+
+      '<p class="muted small">Bank and ID details are on the profile, for the people allowed to see them.</p>'+
       '<div class="savebar"><button type="button" class="primary" data-act="actor-save">'+(isNew?"Add actor":"Save changes")+'</button><a href="'+(isNew?"#actors":"#actor-"+esc(a.id))+'">Cancel</a><span class="form-error" role="alert"></span></div></form>';
   },
   /* Audition/self-tape links as text, one per line: "url | label | date", empty slots kept so the
@@ -679,11 +780,38 @@ const App={
       return m;
     }).filter(m=>m.url);
   },
+  /* Saves only the answers the person changed on the form (row). The database is read again first: if one of those is newer
+     there, nothing is saved and the newer answer is shown, so nobody's work is lost without a word. */
+  async saveActor(form,row,ui){
+    const {need,GONE}=CCasting.kit, id=form.dataset.about, st=ui.actorForm, same=(x,y)=>JSON.stringify(x)===JSON.stringify(y), AGES=["playing_age_min","playing_age_max"];
+    need(await CStore.refreshCasting({quiet:true}),"Couldn't check for newer answers, so nothing was saved. Try again.");
+    const a=S.actors.get(id);
+    need(a,GONE);
+    const now=App.actorRow(a), typed=Object.keys(row).filter(k=>!same(row[k],st.drawn[k])&&!same(row[k],now[k]));
+    need(a.source!=="erased"||st.seen.source==="erased","This actor has been erased, so nothing was saved.");
+    const newer=typed.filter(k=>(AGES.includes(k)?AGES:[k]).some(x=>!same(now[x],st.seen[x])));
+    if(newer.length){
+      const told=[...new Set(newer.map(k=>App.answerText(form,k,now)))];
+      st.seen=now;
+      if(ui===App.ui)App.render();
+      throw new Error("Someone else has changed "+(told.length>1?"these":"this")+" since you opened this page, so nothing was saved: "+told.join(", ")+
+        ". What you typed is still in the form. Change it if you need to, then save again.");
+    }
+    return typed.length?CStore.save("actors",Object.assign({id},...typed.map(k=>({[k]:row[k]})))):a;
+  },
+  /* 'Hair colour is now "Black"', with the form's own words. The whole answer: the next save replaces all of it. */
+  answerText(form,k,row){
+    const v=row[k], age=k.startsWith("playing_age"), el=form.querySelector('[name="'+k+'"]');
+    const label=age?"Playing age":{plays:"Roles open to playing",languages:"Languages"}[k]||(el?el.closest("label").firstChild.textContent.replace(" *",""):k);
+    let text=age?[row.playing_age_min,row.playing_age_max].map(n=>n==null?"any":n).join(" to "):k==="media_links"?App.mediaText(v):Array.isArray(v)?v.join(", "):v===true?"Yes":v===false?"No":String(v==null?"":v);
+    text=text.replace(/\s+/g," ").trim();
+    return label+(text?" is now “"+text+"”":" is now empty");
+  },
   readActorForm(form){
     const el=form.elements, val=k=>el[k]?el[k].value:"";
     const checked=k=>[...form.querySelectorAll('input[name="'+k+'"]')].filter(x=>x.checked).map(x=>x.value);
     const row={
-      full_name:txt(val("full_name")), screen_name:txt(val("screen_name")), dob:txt(val("dob")),
+      full_name:txt(val("full_name")), known_as:txt(val("known_as").replace(/\s+/g," ")), screen_name:txt(val("screen_name")), dob:txt(val("dob")),
       phones:lines(val("phones").replace(/[,;]/g,"\n")).map(C.normPhone).filter(Boolean),
       email:txt(val("email")), socials:txt(val("socials")), instagram:txt(val("instagram")),
       tag_ok:val("tag_ok")==="yes"?true:val("tag_ok")==="no"?false:null,
@@ -700,10 +828,12 @@ const App={
     };
     let err="";
     if(!row.full_name)err="Add a name.";
+    else if([...(row.known_as||"")].length>60)err="Known as can have up to 60 letters.";
     else if(Number.isNaN(row.height_cm)||(row.height_cm!=null&&(row.height_cm<30||row.height_cm>260)))err="Height should be a whole number of centimetres, 30 to 260.";
     else if([row.playing_age_min,row.playing_age_max].some(n=>Number.isNaN(n)||(n!=null&&(n<0||n>120))))err="Playing age should be whole years, 0 to 120.";
     else if(row.playing_age_min!=null&&row.playing_age_max!=null&&row.playing_age_min>row.playing_age_max)err="Playing age: the first age should not be above the second.";
-    else if(row.dob&&!parseDate(row.dob))err="Date of birth should be a date.";
+    else if(row.dob&&(!/^\d{4}-\d\d-\d\d$/.test(row.dob)||!parseDate(row.dob)))err="Date of birth should be a date.";
+    else if(row.dob&&row.dob>C.slDate(new Date()))err="Date of birth can't be in the future. Check the year.";
     else if(row.media_links.some(m=>m.checked_on&&!parseDate(m.checked_on)))err="Link checked dates should look like 2026-12-14.";
     return {row,err};
   },
@@ -711,7 +841,11 @@ const App={
   /* ---------- events ---------- */
   bind(root){
     if(root._casseyBound)return;root._casseyBound=true;
+    /* once the browser has done its own scrolling. Not for a mouse press: the page would move under it.
+       Chrome doesn't call a date or time :focus-visible when it is reached backwards, at its calendar button */
+    root.addEventListener("focusin",e=>{const el=e.target;setTimeout(()=>{if(document.activeElement===el&&(el.matches(":focus-visible")||/^(date|time)$/.test(el.type)))App.uncover(el);},0);});
     root.addEventListener("click",e=>{
+      const link=e.target.closest('a[href^="#"]');App.pressed=link?link.getAttribute("href"):"";
       const el=e.target.closest("[data-act]");
       if(el&&el.tagName==="INPUT"&&el.type==="file")return;
       if(el&&el.tagName==="SELECT")return;   // selects act on change
@@ -730,6 +864,7 @@ const App={
       else if(el.dataset&&el.dataset.act==="person-role")App.run("person-role",el);
       else if(el.dataset&&el.dataset.audit){App.auditF[el.dataset.audit]=el.value;App.render();}
       else if(el.hasAttribute&&el.hasAttribute("data-autoapply"))App.run("filter-apply",el);
+      else if(el.dataset&&el.dataset.change)App.busy=Promise.resolve().then(()=>CCasting.change(el)).catch(err=>App.fail(el,err&&err.message||String(err)));
     });
     root.addEventListener("submit",e=>{
       e.preventDefault();
@@ -749,7 +884,9 @@ const App={
     });
   },
   run(name,el){
-    App.busy=Promise.resolve().then(()=>App.act(name,el)).catch(err=>App.fail(el,err&&err.message||String(err)));
+    App.busy=Promise.resolve().then(()=>App.act(name,el)).then(()=>{
+      if(NEXT[name]&&document.activeElement===document.body)CCasting.kit.focusOn(...NEXT[name]);
+    }).catch(err=>App.fail(el,err&&err.message||String(err)));
     return App.busy;
   },
   fail(el,msg){
@@ -777,24 +914,43 @@ const App={
       }
       case "actor-new":return App.go("#actor-new");
       case "actor-edit":return App.go("#actor-"+actorId()+"/edit");
-      case "actor-save":{
-        const form=el.closest("form");
-        const {row,err}=App.readActorForm(form);
-        if(err)throw new Error(err);
-        const existing=form.dataset.id;
-        if(existing)row.id=existing;else row.standing="active";
-        const saved=await CStore.save("actors",row);
+      case "actor-save":return CCasting.kit.saving(el,async form=>{
+        const {row,err}=App.readActorForm(form), existing=form.dataset.about;
+        CCasting.kit.need(!err,err);
+        const saved=await (existing?App.saveActor(form,row,ui):CStore.save("actors",Object.assign(row,{standing:"active"})));
         App.toast(existing?"Saved.":"Actor added.");
-        return App.go("#actor-"+saved.id);
-      }
+        if(ui===App.ui)App.go("#actor-"+saved.id);
+      });
       case "guardian-add":ui.guardianForm=true;return App.render();
       case "guardian-cancel":ui.guardianForm=false;return App.render();
+      case "guardian-name":CCasting.kit.waiting(name);CCasting.kit.nothingTyped();ui.guardianName=id;App.render();return CCasting.kit.focusOn('[name="guardian_name"]');
+      case "guardian-name-cancel":CCasting.kit.waiting(name);ui.guardianName=ui.guardianSeen=null;App.render();return CCasting.kit.focusOn('[data-act="guardian-name"][data-id="'+id+'"]');
+      case "guardian-name-save":return CCasting.kit.saving(el,async form=>{
+        const {need,GONE,saveChanges,touched,focusOn}=CCasting.kit, val=k=>form.elements["guardian_"+k].value;
+        const all={name:txt(val("name")),relationship:txt(val("relationship")),phone:C.normPhone(val("phone"))||null,email:txt(val("email"))};
+        const typed=touched(form).map(x=>x.name.replace("guardian_","")), row=Object.fromEntries(typed.map(k=>[k,all[k]]));
+        need(await CStore.refreshCasting({quiet:true}),"Couldn't check for newer details, so nothing was saved. Try again.");
+        const now=S.guardians.get(id), seen=ui.guardianSeen;
+        need(now,GONE);
+        if(typed.some(k=>(now[k]||null)!==(seen[k]||null)&&(now[k]||null)!==row[k])){
+          ui.guardianSeen=now;
+          if(ui===App.ui)App.render();
+          throw new Error("Someone else has changed this guardian's details since you opened them, so nothing was saved. On file now: "+
+            ([now.name,now.relationship,now.phone&&fmtPhone(now.phone),now.email].filter(Boolean).join(", ")||"nothing")+". Check yours, then save again.");
+        }
+        const next=Object.assign({},now,row);
+        need(next.name||next.relationship||next.phone||next.email,"Add a name or a way to reach them.");
+        need(next.name||typed.length&&!now.name,"Write the guardian's name first.");
+        await saveChanges("guardians",id,row);
+        ui.guardianName=ui.guardianSeen=null;App.toast("Guardian saved.");
+        if(ui===App.ui){App.render();focusOn('[data-act="guardian-name"][data-id="'+id+'"]');}
+      });
       case "guardian-save":{
         const box=el.closest("[data-panel]"), val=k=>box.querySelector('[name="'+k+'"]').value;
         const g={actor_id:actorId(),name:txt(val("g_name")),relationship:txt(val("g_relationship")),phone:C.normPhone(val("g_phone"))||null,email:txt(val("g_email"))};
         if(!g.name&&!g.relationship&&!g.phone&&!g.email)throw new Error("Add a name or a way to reach them.");
-        ui.guardianForm=false;
         await CStore.save("guardians",g);
+        ui.guardianForm=false;
         return App.render();
       }
       case "note-add":ui.noteForm=true;App.render();{const t=App.root.querySelector('[name="body"]');t&&t.focus&&t.focus();}return;
@@ -809,16 +965,16 @@ const App={
           if(n===null||isNaN(n)||n<1||n>5)throw new Error("Every score is a whole number from 1 to 5.");
           g[k]=n;
         }
-        ui.gradeForm=false;
         await CStore.save("grades",g);
+        ui.gradeForm=false;
         return App.render();
       }
       case "note-save":{
         const box=el.closest("[data-panel]");
         const body=txt(box.querySelector('[name="body"]').value);
         if(!body)throw new Error("Write the note first.");
-        ui.noteForm=false;
         await CStore.save("notes",{actor_id:actorId(),body,label:txt(box.querySelector('[name="label"]').value),author:S.me&&S.me.name||""});
+        ui.noteForm=false;
         return App.render();
       }
       case "standing-set":{
@@ -884,7 +1040,7 @@ const App={
           res=await CImport.apply(I.plan,p=>{I.progress=p;if(p.done%10===0||p.done>=p.total){I.paint=true;try{App.render();}finally{I.paint=false;}}});
         }catch(e){
           console.warn("Import stopped.");
-          I.error="The import stopped. Run it again to add the rest.";
+          I.error=e&&e.shown?e.message:"The import stopped. Run it again to add the rest.";   // any other message could quote a row
           I.unsaved=[...new Set((I.unsaved||[]).concat(e&&e.unsaved||I.plan.unsaved||[]))];
         }
         I.running=false;I.progress=null;
@@ -914,18 +1070,33 @@ const App={
       case "actor-export":{
         const data=await CStore.exportActor(id);
         App.saveFile("cassey-actor-"+id+".json",new TextEncoder().encode(JSON.stringify(data,null,2)));
-        return App.toast("Export saved. Send it to the actor through a private channel, then delete your copy.");
+        const gone=data.photos_missing;
+        return App.toast("Export saved. "+(gone?plural(gone,"photo","photos")+" couldn't be read, so "+(gone===1?"it isn't":"they aren't")+" in the file. ":"")+"Send it to the actor through a private channel, then delete your copy.");
       }
       case "erase-open":ui.eraseOpen=true;App.render();{const t=App.root.querySelector('[name="erase_name"]');t&&t.focus&&t.focus();}return;
-      case "erase-cancel":ui.eraseOpen=false;return App.render();
+      case "erase-cancel":if(CCasting.kit.waiting(name))return;ui.eraseOpen=false;ui.eraseName=ui.eraseError="";return App.render();
       case "erase-confirm":{
         const a=S.actors.get(id);if(!a)return;
         const typed=el.closest("[data-panel]").querySelector('[name="erase_name"]').value;
         if(!sameName(typed,a.full_name))throw new Error("Type the actor's full name exactly as it is shown to erase them.");
-        ui.eraseOpen=false;
-        const res=await CStore.eraseActor(id);
-        App.toast(res&&res.warning?"Erased. "+res.warning:"Erased.");
-        return App.go("#actors");
+        return CCasting.kit.alone(name,async()=>{
+          ui.eraseName=typed;ui.eraseError="";
+          let res;
+          try{res=await CStore.eraseActor(id);}
+          catch(e){
+            // the page may have been drawn again since the click, so the message is put in the box that is there now
+            // a try that stopped before it could look (unsure not set) leaves an earlier doubt as it was
+            const was=App.erasing[id]||{}, now=App.erasing[id]={unsure:e.unsure==null?!!was.unsure:e.unsure,partly:!!(was.partly||e.partly)};
+            const who=a.full_name, m=ui.eraseError=CCasting.kit.plain(e)+((S.actors.get(id)||a).source==="erased"?" "+who+" has been erased already, but this last check didn't finish. Press Erase for good again to finish.":now.unsure?" "+who+" may or may not have been erased. Press Erase for good again to be sure.":
+              now.partly?" "+who+" hasn't been erased, but some of their photos have been removed. Press Erase for good again to finish.":" "+who+" hasn't been erased.");
+            const box=ui===App.ui&&App.root.querySelector('[data-panel="erase"] .form-error');
+            if(box)box.textContent=m;else App.toast(m,true);
+            return;
+          }
+          delete App.erasing[id];
+          App.toast(res.warning?"Erased. "+res.warning:"Erased.");
+          if(ui===App.ui)App.go("#actors");
+        });
       }
       case "backup-run":case "backup-check":case "backup-restore":return App.backupAct(name);
       case "backup-file":{
@@ -953,6 +1124,7 @@ const App={
         App.toast("Headshot saved.");
         return App.render();
       }
+      default:return CCasting.act(name,el);
     }
   },
 
@@ -978,7 +1150,20 @@ const App={
     set();
     const missing=imgs.filter(i=>!i.getAttribute("src")).map(i=>i.dataset.headshot);
     if(missing.length&&S.mode==="live")CStore.headshotUrls(missing).then(set).catch(()=>{});
+    root.querySelectorAll("img[data-costume]").forEach(img=>App.fillCostume(img));
+  },
+  costumeLinks:new Map(),   // path -> the request for its signed link, while it is on its way
+  /* A costume photo, over the words that hold its place. Its link is never logged. */
+  async fillCostume(img){
+    const path=img.dataset.costume, words=img.previousElementSibling, failed=()=>{img.hidden=true;words.hidden=false;words.textContent="Couldn't load this photo.";};
+    const show=u=>{img.onerror=failed;img.src=u;img.hidden=false;words.hidden=true;};
+    const had=CStore.cachedCostume(path);if(had)return show(had);
+    // the page may be drawn again before the link comes: the pictures drawn meanwhile wait for the same one
+    if(!App.costumeLinks.has(path))App.costumeLinks.set(path,CStore.costumeUrl(path).catch(()=>null).finally(()=>App.costumeLinks.delete(path)));
+    const u=await App.costumeLinks.get(path);
+    if(u)show(u);else failed();
   }
 };
+App.kit={txt,int,list,safeUrl,tapeUrl,extLink,plural,sameName,initials,picture,pill,fmtPhone,LANGS,PLAYS,mealChoices};   // for casting.js and the files after it
 window.CApp=App;
 })();
